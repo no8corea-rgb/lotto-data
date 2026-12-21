@@ -138,33 +138,33 @@ def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, 
     if have >= rnd_due:
         log(f"{have}회까지 이미 있어요. 할 일 없음.")
         return 0
-    rnd = have + 1
-    if rnd != rnd_due:
-        log(f"빠진 회차가 있어요 (파일 {have}회, 지금 {rnd_due}회). 사람이 확인하세요.")
-        return 1
-
-    status, picked = decide(collect(rnd, fetch, sources, log))
-    if status == "conflict":
-        log("서로 다른 번호에 각각 두 곳 이상이 일치해요. 사람이 확인하세요.")
-        return 1
-    if status == "wait":
-        if (now.hour, now.minute) >= GIVE_UP_AFTER:
-            log(f"{rnd}회를 끝내 못 얻었어요. 사람이 확인하세요.")
+    # 빠진 회차가 있으면 오래된 것부터 차례로 채운다 (회차마다 두 곳 이상 일치해야 함)
+    for rnd in range(have + 1, rnd_due + 1):
+        rnd_date = FIRST_DRAW_DATE + timedelta(days=(rnd - 1) * 7)
+        status, picked = decide(collect(rnd, fetch, sources, log))
+        if status == "conflict":
+            log(f"{rnd}회: 서로 다른 번호에 각각 두 곳 이상이 일치해요. 사람이 확인하세요.")
             return 1
-        log("아직 두 곳이 일치하지 않아요. 다음에 다시 확인합니다.")
-        return 0
+        if status == "wait":
+            # 그 회차 추첨일이 지났거나 23시가 넘었는데도 못 얻으면 실패로 알린다
+            past = now.date() > rnd_date or (now.hour, now.minute) >= GIVE_UP_AFTER
+            if past:
+                log(f"{rnd}회를 끝내 못 얻었어요. 사람이 확인하세요.")
+                return 1
+            log(f"{rnd}회: 아직 두 곳이 일치하지 않아요. 다음에 다시 확인합니다.")
+            return 0
 
-    nums, bonus = picked
-    data["draws"].append({
-        "round": rnd,
-        "date": sat.isoformat(),
-        "numbers": list(nums),
-        "bonus": bonus,
-        "status": "확인 중",        # 동행복권 공식 사이트에서 직접 확인하면 "확인 완료"로 바꾼다
-        "first_prize": "집계 중",   # 1등 당첨자 수·금액은 밤 9시 이후 공식 사이트 기준
-    })
-    save_data(data_path, data)
-    log(f"{rnd}회 저장: {list(nums)} + {bonus}")
+        nums, bonus = picked
+        data["draws"].append({
+            "round": rnd,
+            "date": rnd_date.isoformat(),
+            "numbers": list(nums),
+            "bonus": bonus,
+            "status": "확인 중",        # 동행복권 공식 사이트에서 직접 확인하면 "확인 완료"로 바꾼다
+            "first_prize": "집계 중",   # 1등 당첨자 수·금액은 밤 9시 이후 공식 사이트 기준
+        })
+        save_data(data_path, data)      # 회차마다 바로 저장 (중간에 멈춰도 앞부분은 남음)
+        log(f"{rnd}회 저장: {list(nums)} + {bonus}")
     return 0
 
 
