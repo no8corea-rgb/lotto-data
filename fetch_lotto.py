@@ -77,16 +77,23 @@ _SEVEN = re.compile(rf"{_NUM}(?:{_SEP}{_NUM}){{6}}")
 _DATE = re.compile(r"\d{4}\s*[년.\-/]\s*\d{1,2}\s*[월.\-/]\s*\d{1,2}\s*일?\.?")
 
 
+_ROUND_LIST = re.compile(r"[\d,]+\s*회차")   # 다음의 '다른회차보기' 목록(1,255회차 ...)
+
+
 def parse_text_page(text, rnd):
-    """HTML에서 '{rnd}회' 뒤에 바로 이어지는 숫자 7개(6개 + 보너스)를 찾는다.
-    날짜(2026년 12월 19일)는 먼저 지우고, 숫자 7개가 연달아 나올 때만 인정한다."""
+    """HTML에서 '{rnd}회' 뒤에 이어지는 숫자 7개(6개 + 보너스)를 찾는다.
+    1) 바로 뒤 300자 안에서 찾고, 2) 없으면 1500자 안에서 날짜와 회차 목록을 지운 뒤 다시 찾는다.
+    날짜(2026년 12월 19일)는 지우고, 숫자 7개가 연달아 나올 때만 인정한다."""
     plain = clean_text(text)
     for m in re.finditer(rf"{rnd}\s*회", plain):
-        tail = _DATE.sub(" ", plain[m.end(): m.end() + 300])
-        for seq in _SEVEN.finditer(tail):
-            nums = [int(x) for x in re.findall(_NUM, seq.group())]
-            if all(1 <= n <= 45 for n in nums):
-                return sorted(nums[:6]), nums[6]
+        for size, drop_rounds in ((300, False), (1500, True)):
+            tail = _DATE.sub(" ", plain[m.end(): m.end() + size])
+            if drop_rounds:
+                tail = _ROUND_LIST.sub(" ", tail)
+            for seq in _SEVEN.finditer(tail):
+                nums = [int(x) for x in re.findall(_NUM, seq.group())]
+                if all(1 <= n <= 45 for n in nums):
+                    return sorted(nums[:6]), nums[6]
     return None
 
 
@@ -104,12 +111,20 @@ SOURCES = [
 def peek(text, rnd):
     """읽기에 실패했을 때 원인을 찾기 위해, 받은 글 일부를 로그에 남긴다."""
     plain = clean_text(text)
-    spots = [m.start() for m in re.finditer(str(rnd), plain)][:3]
-    if spots:
-        parts = [plain[max(0, i - 40): i + 200] for i in spots]
-        return f"받은 글자 {len(text)}자(스크립트 뺀 글자 {len(plain)}자), '{rnd}' {len(spots)}곳: " + " ... ".join(parts)
-    rounds = re.findall(r"(\d{3,4})\s*회", plain)[:6]
-    return f"받은 글자 {len(text)}자(스크립트 뺀 글자 {len(plain)}자), '{rnd}' 없음. 보이는 회차: {rounds} / 맨 앞: {plain[:160]}"
+    spots = [m.start() for m in re.finditer(str(rnd), plain)][:2]
+    out = [f"받은 글자 {len(text)}자(스크립트 뺀 글자 {len(plain)}자), '{rnd}' 가 {len(re.findall(str(rnd), plain))}곳"]
+    for i in spots:
+        out.append(f"[주변] {plain[max(0, i - 30): i + 120]}")
+    i = plain.find("당첨번호")
+    if i >= 0:
+        out.append(f"[당첨번호 뒤 700자] {plain[i: i + 700]}")
+    flat = _DATE.sub(" ", plain)
+    seqs = [(m.start(), m.group()) for m in _SEVEN.finditer(flat)][:4]
+    for pos, g in seqs:
+        out.append(f"[숫자 7개 후보] 앞글자='{flat[max(0, pos - 50): pos]}' 숫자='{g}'")
+    if not seqs:
+        out.append("[숫자 7개 후보] 없음")
+    return "\n   ".join(out)
 
 
 def collect(rnd, fetch=http_get, sources=SOURCES, log=print):
