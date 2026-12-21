@@ -1,0 +1,32 @@
+name: 새 로또 회차 가져오기
+
+on:
+  schedule:
+    # 토요일 한국시간 20:40~23:55 사이 5분마다 (GitHub 시간은 UTC: 11:40~14:55)
+    # GitHub 예약 실행은 몇 분 늦을 수 있어요.
+    - cron: "40-59/5 11 * * 6"
+    - cron: "*/5 12-14 * * 6"
+  workflow_dispatch: {}   # 손으로 눌러서 시험 실행
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 새 회차 확인
+        run: python fetch_lotto.py ${{ github.event_name == 'workflow_dispatch' && '--force' || '' }}
+      - name: 바뀌었으면 저장
+        run: |
+          if [ -n "$(git status --porcelain lotto.json)" ]; then
+            git config user.name "lotto-bot"
+            git config user.email "lotto-bot@users.noreply.github.com"
+            git add lotto.json
+            git commit -m "새 회차 추가"
+            git push
+          fi
