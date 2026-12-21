@@ -4,6 +4,10 @@
 종료 코드
   0 : 할 일 없음 / 아직 일치 안 함(다음 실행에서 다시 시도) / 새 회차 저장 성공
   1 : 실패 (GitHub가 실패 이메일을 보냄)
+
+규칙
+  토요일 밤  : 서로 다른 두 곳 이상이 같을 때만 넣는다. 아니면 기다린다.
+  일요일 이후: 두 곳이 안 맞아도 믿는 곳(smok95) 값을 올린다. 못 읽으면 실패.
 """
 import argparse
 import json
@@ -105,6 +109,19 @@ def collect(rnd, fetch=http_get, sources=SOURCES, log=print):
     return votes
 
 
+TRUSTED_GROUP = "smok95"  # 일요일부터는 두 곳이 안 맞아도 이 곳 값을 먼저 올린다
+
+
+def fallback(votes):
+    """('번호', 보너스), 설명 / (None, None). 읽힌 곳이 없으면 None."""
+    for key, groups in votes.items():
+        if TRUSTED_GROUP in groups:
+            return key, f"믿는 곳({TRUSTED_GROUP}) 우선"
+    if len(votes) == 1:
+        return next(iter(votes)), "한 곳만 읽힘"
+    return None, None
+
+
 def decide(votes):
     """('ok', (번호, 보너스)) / ('wait', None) / ('conflict', None)"""
     agreed = [k for k, groups in votes.items() if len(groups) >= MIN_GROUPS]
@@ -132,8 +149,8 @@ def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, 
     data = load_data(data_path)
     have = max((d["round"] for d in data["draws"]), default=0)
 
-    if not force and now.weekday() != 5:
-        log("토요일이 아니라서 쉽니다.")
+    if not force and now.weekday() not in (5, 6):  # 토요일(추첨 밤), 일요일(확인)
+        log("토요일·일요일이 아니라서 쉽니다.")
         return 0
     if have >= rnd_due:
         log(f"{have}회까지 이미 있어요. 할 일 없음.")
@@ -141,18 +158,20 @@ def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, 
     # 빠진 회차가 있으면 오래된 것부터 차례로 채운다 (회차마다 두 곳 이상 일치해야 함)
     for rnd in range(have + 1, rnd_due + 1):
         rnd_date = FIRST_DRAW_DATE + timedelta(days=(rnd - 1) * 7)
-        status, picked = decide(collect(rnd, fetch, sources, log))
-        if status == "conflict":
-            log(f"{rnd}회: 서로 다른 번호에 각각 두 곳 이상이 일치해요. 사람이 확인하세요.")
-            return 1
-        if status == "wait":
-            # 그 회차 추첨일이 지났거나 23시가 넘었는데도 못 얻으면 실패로 알린다
-            past = now.date() > rnd_date or (now.hour, now.minute) >= GIVE_UP_AFTER
-            if past:
-                log(f"{rnd}회를 끝내 못 얻었어요. 사람이 확인하세요.")
-                return 1
-            log(f"{rnd}회: 아직 두 곳이 일치하지 않아요. 다음에 다시 확인합니다.")
-            return 0
+        votes = collect(rnd, fetch, sources, log)
+        status, picked = decide(votes)
+        how = "두 곳 이상 일치"
+        if status != "ok":
+            # 토요일 밤에는 기다린다. 추첨 다음 날(일요일)부터는 믿는 사이트 값을 먼저 올린다.
+            if now.date() > rnd_date:
+                picked, how = fallback(votes)
+                if picked is None:
+                    log(f"{rnd}회를 못 얻었어요(읽힌 곳이 없거나 서로 달라요). 사람이 확인하세요.")
+                    return 1
+                log(f"{rnd}회: 두 곳 일치는 없지만 '{how}'로 올립니다.")
+            else:
+                log(f"{rnd}회: 아직 두 곳이 일치하지 않아요. 다음에 다시 확인합니다.")
+                return 0
 
         nums, bonus = picked
         data["draws"].append({
@@ -160,6 +179,7 @@ def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, 
             "date": rnd_date.isoformat(),
             "numbers": list(nums),
             "bonus": bonus,
+            "source": how,
             "status": "확인 중",        # 동행복권 공식 사이트에서 직접 확인하면 "확인 완료"로 바꾼다
             "first_prize": "집계 중",   # 1등 당첨자 수·금액은 밤 9시 이후 공식 사이트 기준
         })
