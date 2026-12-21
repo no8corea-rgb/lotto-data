@@ -94,6 +94,40 @@ def parse_text_page(text, rnd):
                 nums = [int(x) for x in re.findall(_NUM, seq.group())]
                 if all(1 <= n <= 45 for n in nums):
                     return sorted(nums[:6]), nums[6]
+    return parse_labeled(text, rnd)  # 못 찾으면 '당첨번호' 글자표 기준으로 한 번 더
+
+
+# 다음 화면: '로또 1255회 당첨번호 (2026.12.19 추첨) 다른회차보기 [1,255회차 ... 1회차 목록] 4 14 16 23 31 45 보너스 27'
+# 번호가 긴 회차 목록 뒤에 나오므로, 목록을 지운 뒤 '당첨번호' 글자 바로 뒤의 숫자 7개를 읽는다.
+_ITEM = re.compile(r"[\d,]+\s*회차\s*(?:\(\s*(?:\d{4}\s*[.\-/]\s*\d{1,2}\s*[.\-/]\s*\d{1,2})?\s*\.?\s*\)\s*)?")
+
+
+def date_variants(rnd):
+    d = FIRST_DRAW_DATE + timedelta(days=(rnd - 1) * 7)
+    return [f"{d:%Y.%m.%d}", f"{d:%Y-%m-%d}", f"{d:%Y/%m/%d}", f"{d.year}. {d.month}. {d.day}",
+            f"{d.year}.{d.month}.{d.day}", f"{d.year}년 {d.month}월 {d.day}일"]
+
+
+def strip_round_list(plain):
+    return re.sub(r"\s+", " ", _ITEM.sub(" ", plain))
+
+
+def parse_labeled(text, rnd):
+    """'당첨번호' 글자 뒤 200자 안의 숫자 7개. 요청한 회차가 맞는지 확인하기 위해
+    '{rnd}회 당첨번호' 모양이거나, 그 회차 추첨일이 글자 바로 뒤(80자)에 있어야 인정한다."""
+    flat = strip_round_list(clean_text(text))
+    dates = date_variants(rnd)
+    for m in re.finditer("당첨번호", flat):
+        before = flat[max(0, m.start() - 12): m.start()]
+        near = flat[m.end(): m.end() + 80]
+        bound = re.search(rf"{rnd}\s*회\s*$", before) is not None or any(v in near for v in dates)
+        if not bound:
+            continue
+        seg = _DATE.sub(" ", flat[m.end(): m.end() + 200])
+        for seq in _SEVEN.finditer(seg):
+            nums = [int(x) for x in re.findall(_NUM, seq.group())]
+            if all(1 <= n <= 45 for n in nums):
+                return sorted(nums[:6]), nums[6]
     return None
 
 
@@ -118,10 +152,11 @@ def peek(text, rnd):
     i = plain.find("당첨번호")
     if i >= 0:
         out.append(f"[당첨번호 뒤 700자] {plain[i: i + 700]}")
-    flat = _DATE.sub(" ", plain)
-    seqs = [(m.start(), m.group()) for m in _SEVEN.finditer(flat)][:4]
+    flat = strip_round_list(plain)
+    seqs = [(m.start(), m.group()) for m in _SEVEN.finditer(_DATE.sub(" ", flat))][:3]
+    flat2 = _DATE.sub(" ", flat)
     for pos, g in seqs:
-        out.append(f"[숫자 7개 후보] 앞글자='{flat[max(0, pos - 50): pos]}' 숫자='{g}'")
+        out.append(f"[숫자 7개 후보(회차 목록 뺌)] 앞 300자='{flat2[max(0, pos - 300): pos]}' 숫자='{g}'")
     if not seqs:
         out.append("[숫자 7개 후보] 없음")
     return "\n   ".join(out)
