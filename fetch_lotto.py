@@ -10,6 +10,7 @@
   일요일 이후: 두 곳이 안 맞아도 믿는 곳(smok95) 값을 올린다. 못 읽으면 실패.
 """
 import argparse
+import html
 import json
 import re
 import sys
@@ -63,18 +64,30 @@ def parse_smok95(text, rnd):
     return nums, int(d.get("bonus_no", d.get("bonusNo")))
 
 
+def clean_text(text):
+    """HTML을 읽기 쉬운 글자로: 스크립트·스타일 제거, 태그 제거, 공백 하나로."""
+    t = re.sub(r"(?is)<(script|style|noscript)\b[^>]*>.*?</\1>", " ", text or "")
+    t = re.sub(r"<[^>]+>", " ", t)
+    return re.sub(r"\s+", " ", html.unescape(t))
+
+
+_NUM = r"(?<![\w.])\d{1,2}(?![\w.])"                       # 1~2자리 숫자 (12월, 12명, 2026 은 제외)
+_SEP = r"(?:\s|[,+|·]|보너스|[Bb]onus)+"                      # 숫자 사이에 올 수 있는 글자
+_SEVEN = re.compile(rf"{_NUM}(?:{_SEP}{_NUM}){{6}}")
+_DATE = re.compile(r"\d{4}\s*[년.\-/]\s*\d{1,2}\s*[월.\-/]\s*\d{1,2}\s*일?\.?")
+
+
 def parse_text_page(text, rnd):
-    """HTML에서 '{rnd}회' 뒤에 나오는 숫자 7개(6개 + 보너스)를 찾는다.
-    실제 사이트 화면으로는 아직 시험하지 못했다 (맥북에서 확인 필요)."""
-    plain = re.sub(r"<[^>]+>", " ", text)
-    m = re.search(rf"{rnd}\s*회", plain)
-    if not m:
-        return None
-    tail = plain[m.end(): m.end() + 400]
-    found = [int(x) for x in re.findall(r"\b(\d{1,2})\b", tail) if 1 <= int(x) <= 45]
-    if len(found) < 7:
-        return None
-    return sorted(found[:6]), found[6]
+    """HTML에서 '{rnd}회' 뒤에 바로 이어지는 숫자 7개(6개 + 보너스)를 찾는다.
+    날짜(2026년 12월 19일)는 먼저 지우고, 숫자 7개가 연달아 나올 때만 인정한다."""
+    plain = clean_text(text)
+    for m in re.finditer(rf"{rnd}\s*회", plain):
+        tail = _DATE.sub(" ", plain[m.end(): m.end() + 300])
+        for seq in _SEVEN.finditer(tail):
+            nums = [int(x) for x in re.findall(_NUM, seq.group())]
+            if all(1 <= n <= 45 for n in nums):
+                return sorted(nums[:6]), nums[6]
+    return None
 
 
 # (이름, 묶음, 주소 만들기, 해석 함수)
@@ -90,12 +103,13 @@ SOURCES = [
 
 def peek(text, rnd):
     """읽기에 실패했을 때 원인을 찾기 위해, 받은 글 일부를 로그에 남긴다."""
-    plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or ""))
-    i = plain.find(str(rnd))
-    if i >= 0:
-        return f"받은 글자 {len(text)}자, '{rnd}' 주변: {plain[max(0, i - 30): i + 160]}"
+    plain = clean_text(text)
+    spots = [m.start() for m in re.finditer(str(rnd), plain)][:3]
+    if spots:
+        parts = [plain[max(0, i - 40): i + 200] for i in spots]
+        return f"받은 글자 {len(text)}자(스크립트 뺀 글자 {len(plain)}자), '{rnd}' {len(spots)}곳: " + " ... ".join(parts)
     rounds = re.findall(r"(\d{3,4})\s*회", plain)[:6]
-    return f"받은 글자 {len(text)}자, '{rnd}' 없음. 보이는 회차: {rounds} / 맨 앞: {plain[:160]}"
+    return f"받은 글자 {len(text)}자(스크립트 뺀 글자 {len(plain)}자), '{rnd}' 없음. 보이는 회차: {rounds} / 맨 앞: {plain[:160]}"
 
 
 def collect(rnd, fetch=http_get, sources=SOURCES, log=print):
