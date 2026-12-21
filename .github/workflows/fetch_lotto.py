@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+"""새 로또 회차를 여러 곳에서 읽어, 서로 다른 두 곳 이상이 같을 때만 lotto.json에 넣는다.
+
+종료 코드
+  0 : 할 일 없음 / 아직 일치 안 함(다음 실행에서 다시 시도) / 새 회차 저장 성공
+  1 : 실패 (GitHub가 실패 이메일을 보냄)
+"""
+import argparse
+import json
+import re
+import sys
+import urllib.request
+from collections import defaultdict
+from datetime import datetime, timedelta, date
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+KST = ZoneInfo("Asia/Seoul")
+FIRST_DRAW_DATE = date(2002, 12, 7)  # 1회 추첨일
+START_AFTER = (20, 37)               # 토요일 20:37 이후부터 확인
+GIVE_UP_AFTER = (23, 0)              # 이 시각이 지나도 못 얻으면 실패 처리
+MIN_GROUPS = 2                       # 서로 다른 출처 묶음 최소 개수
+DATA_FILE = Path(__file__).with_name("lotto.json")
+
+
+# ---------- 시간 / 회차 ----------
+def expected_round(now):
+    """now(KST) 기준, 이미 추첨이 끝났어야 하는 가장 최근 회차."""
+    d = now.date()
+    # 가장 최근 토요일(오늘 포함) 찾기
+    days_back = (d.weekday() - 5) % 7
+    sat = d - timedelta(days=days_back)
+    if days_back == 0 and (now.hour, now.minute) < START_AFTER:
+        sat -= timedelta(days=7)
+    return 1 + (sat - FIRST_DRAW_DATE).days // 7, sat
+
+
+# ---------- 검증 ----------
+def valid(numbers, bonus):
+    if len(numbers) != 6 or len(set(numbers)) != 6:
+        return False
+    if not all(isinstance(n, int) and 1 <= n <= 45 for n in numbers):
+        return False
+    return isinstance(bonus, int) and 1 <= bonus <= 45 and bonus not in numbers
+
+
+# ---------- 출처 ----------
+def http_get(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 lotto-updater"})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def parse_smok95(text, rnd):
+    d = json.loads(text)
+    if int(d.get("draw_no", d.get("drawNo", -1))) != rnd:
+        return None
+    nums = sorted(int(x) for x in d["numbers"])
+    return nums, int(d.get("bonus_no", d.get("bonusNo")))
+
+
+def parse_text_page(text, rnd):
+    """HTML에서 '{rnd}회' 뒤에 나오는 숫자 7개(6개 + 보너스)를 찾는다.
+    실제 사이트 화면으로는 아직 시험하지 못했다 (맥북에서 확인 필요)."""
+    plain = re.sub(r"<[^>]+>", " ", text)
+    m = re.search(rf"{rnd}\s*회", plain)
+    if not m:
+        return None
+    tail = plain[m.end(): m.end() + 400]
+    found = [int(x) for x in re.findall(r"\b(\d{1,2})\b", tail) if 1 <= int(x) <= 45]
+    if len(found) < 7:
+        return None
+    return sorted(found[:6]), found[6]
+
+
+# (이름, 묶음, 주소 만들기, 해석 함수)
+# 같은 묶음끼리는 같은 곳의 자료라서 한 곳으로 센다.
+SOURCES = [
+    ("smok95-회차", "smok95", lambda r: f"https://smok95.github.io/lotto/results/{r}.json", parse_smok95),
+    ("smok95-최신", "smok95", lambda r: "https://smok95.github.io/lotto/results/latest.json", parse_smok95),
+    ("pyony", "pyony", lambda r: "https://pyony.com/lotto/", parse_text_page),
+    ("다음", "daum", lambda r: f"https://search.daum.net/search?q=%EB%A1%9C%EB%98%90+{r}%ED%9A%8C", parse_text_page),
+    ("네이버", "naver", lambda r: f"https://search.naver.com/search.naver?query=%EB%A1%9C%EB%98%90+{r}%ED%9A%8C", parse_text_page),
+]
+
+
+def collect(rnd, fetch=http_get, sources=SOURCES, log=print):
+    """묶음 -> (번호, 보너스) 모음. 읽기/점검에 실패한 곳은 건너뛴다."""
+    votes = defaultdict(set)  # (번호튜플, 보너스) -> 묶음 이름들
+    for name, group, make_url, parse in sources:
+        try:
+            got = parse(fetch(make_url(rnd)), rnd)
+        except Exception as e:  # noqa: BLE001 - 한 곳 실패가 전체를 막지 않게
+            log(f"[건너뜀] {name}: {type(e).__name__}")
+            continue
+        if not got:
+            log(f"[없음] {name}: 아직 {rnd}회가 안 보임")
+            continue
+        nums, bonus = got
+        if not valid(nums, bonus):
+            log(f"[점검 실패] {name}: {nums} + {bonus}")
+            continue
+        log(f"[읽음] {name}: {nums} + {bonus}")
+        votes[(tuple(nums), bonus)].add(group)
+    return votes
+
+
+def decide(votes):
+    """('ok', (번호, 보너스)) / ('wait', None) / ('conflict', None)"""
+    agreed = [k for k, groups in votes.items() if len(groups) >= MIN_GROUPS]
+    if len(agreed) == 1:
+        return "ok", agreed[0]
+    if len(agreed) > 1:
+        return "conflict", None
+    return "wait", None
+
+
+# ---------- 파일 ----------
+def load_data(path):
+    if path.exists():
+        return json.loads(path.read_text(encoding="utf-8"))
+    return {"draws": []}
+
+
+def save_data(path, data):
+    data["updated"] = datetime.now(KST).isoformat(timespec="seconds")
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+
+
+def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, log=print):
+    rnd_due, sat = expected_round(now)
+    data = load_data(data_path)
+    have = max((d["round"] for d in data["draws"]), default=0)
+
+    if not force and now.weekday() != 5:
+        log("토요일이 아니라서 쉽니다.")
+        return 0
+    if have >= rnd_due:
+        log(f"{have}회까지 이미 있어요. 할 일 없음.")
+        return 0
+    # 빠진 회차가 있으면 오래된 것부터 차례로 채운다 (회차마다 두 곳 이상 일치해야 함)
+    for rnd in range(have + 1, rnd_due + 1):
+        rnd_date = FIRST_DRAW_DATE + timedelta(days=(rnd - 1) * 7)
+        status, picked = decide(collect(rnd, fetch, sources, log))
+        if status == "conflict":
+            log(f"{rnd}회: 서로 다른 번호에 각각 두 곳 이상이 일치해요. 사람이 확인하세요.")
+            return 1
+        if status == "wait":
+            # 그 회차 추첨일이 지났거나 23시가 넘었는데도 못 얻으면 실패로 알린다
+            past = now.date() > rnd_date or (now.hour, now.minute) >= GIVE_UP_AFTER
+            if past:
+                log(f"{rnd}회를 끝내 못 얻었어요. 사람이 확인하세요.")
+                return 1
+            log(f"{rnd}회: 아직 두 곳이 일치하지 않아요. 다음에 다시 확인합니다.")
+            return 0
+
+        nums, bonus = picked
+        data["draws"].append({
+            "round": rnd,
+            "date": rnd_date.isoformat(),
+            "numbers": list(nums),
+            "bonus": bonus,
+            "status": "확인 중",        # 동행복권 공식 사이트에서 직접 확인하면 "확인 완료"로 바꾼다
+            "first_prize": "집계 중",   # 1등 당첨자 수·금액은 밤 9시 이후 공식 사이트 기준
+        })
+        save_data(data_path, data)      # 회차마다 바로 저장 (중간에 멈춰도 앞부분은 남음)
+        log(f"{rnd}회 저장: {list(nums)} + {bonus}")
+    return 0
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--force", action="store_true", help="요일·시간 제한 없이 실행(시험용)")
+    ap.add_argument("--now", help="시험용 가짜 현재 시각 (예: 2026-12-19T20:50, 한국 시간)")
+    args = ap.parse_args()
+    now = datetime.fromisoformat(args.now).replace(tzinfo=KST) if args.now else datetime.now(KST)
+    sys.exit(run(now, force=args.force))
