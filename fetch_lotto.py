@@ -112,9 +112,31 @@ def strip_round_list(plain):
     return re.sub(r"\s+", " ", _ITEM.sub(" ", plain))
 
 
+# 네이버 화면: '[1255회차 (날짜) 1254회차 ... 1회차 목록] 당첨번호 당첨금액 당첨판매점 4 14 16 23 31 45 27'
+# 회차 목록의 맨 앞(가장 새 회차)이 요청한 회차일 때만 그 뒤의 번호를 읽는다.
+_LIST_THEN_LABEL = re.compile(r"((?:[\d,]+\s*회차\s*(?:\([^)]*\)\s*)?){3,})당첨번호")
+
+
+def parse_after_round_list(text, rnd):
+    plain = clean_text(text)
+    for m in _LIST_THEN_LABEL.finditer(plain):
+        first = re.match(r"[\d,]+", m.group(1).strip())
+        if not first or first.group().replace(",", "") != str(rnd):
+            continue
+        seg = _DATE.sub(" ", plain[m.end(): m.end() + 200])
+        for seq in _SEVEN.finditer(seg):
+            nums = [int(x) for x in re.findall(_NUM, seq.group())]
+            if all(1 <= n <= 45 for n in nums):
+                return sorted(nums[:6]), nums[6]
+    return None
+
+
 def parse_labeled(text, rnd):
     """'당첨번호' 글자 뒤 200자 안의 숫자 7개. 요청한 회차가 맞는지 확인하기 위해
     '{rnd}회 당첨번호' 모양이거나, 그 회차 추첨일이 글자 바로 뒤(80자)에 있어야 인정한다."""
+    got = parse_after_round_list(text, rnd)
+    if got:
+        return got
     flat = strip_round_list(clean_text(text))
     dates = date_variants(rnd)
     for m in re.finditer("당첨번호", flat):
