@@ -88,17 +88,30 @@ SOURCES = [
 ]
 
 
+def peek(text, rnd):
+    """읽기에 실패했을 때 원인을 찾기 위해, 받은 글 일부를 로그에 남긴다."""
+    plain = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text or ""))
+    i = plain.find(str(rnd))
+    if i >= 0:
+        return f"받은 글자 {len(text)}자, '{rnd}' 주변: {plain[max(0, i - 30): i + 160]}"
+    rounds = re.findall(r"(\d{3,4})\s*회", plain)[:6]
+    return f"받은 글자 {len(text)}자, '{rnd}' 없음. 보이는 회차: {rounds} / 맨 앞: {plain[:160]}"
+
+
 def collect(rnd, fetch=http_get, sources=SOURCES, log=print):
     """묶음 -> (번호, 보너스) 모음. 읽기/점검에 실패한 곳은 건너뛴다."""
     votes = defaultdict(set)  # (번호튜플, 보너스) -> 묶음 이름들
     for name, group, make_url, parse in sources:
+        text = ""
         try:
-            got = parse(fetch(make_url(rnd)), rnd)
+            text = fetch(make_url(rnd))
+            got = parse(text, rnd)
         except Exception as e:  # noqa: BLE001 - 한 곳 실패가 전체를 막지 않게
-            log(f"[건너뜀] {name}: {type(e).__name__}")
+            log(f"[건너뜀] {name}: {type(e).__name__} {str(e)[:120]}")
             continue
         if not got:
-            log(f"[없음] {name}: 아직 {rnd}회가 안 보임")
+            log(f"[없음] {name}: {rnd}회를 못 읽음")
+            log(f"   (확인용) {peek(text, rnd)}")
             continue
         nums, bonus = got
         if not valid(nums, bonus):
@@ -154,6 +167,9 @@ def run(now, data_path=DATA_FILE, fetch=http_get, sources=SOURCES, force=False, 
         return 0
     if have >= rnd_due:
         log(f"{have}회까지 이미 있어요. 할 일 없음.")
+        if force:  # 손으로 실행했을 때만: 각 사이트가 지금 어떻게 읽히는지 보여 준다 (저장 안 함)
+            log(f"[시험] 각 사이트가 {have}회를 어떻게 보여 주는지 확인합니다 (저장하지 않아요)")
+            collect(have, fetch, sources, log)
         return 0
     # 빠진 회차가 있으면 오래된 것부터 차례로 채운다 (회차마다 두 곳 이상 일치해야 함)
     for rnd in range(have + 1, rnd_due + 1):
